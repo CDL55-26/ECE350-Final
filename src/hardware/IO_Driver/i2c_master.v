@@ -173,7 +173,9 @@ always @(posedge clk or posedge rst) begin
                     if (bit_cnt == 0) begin
                         data_out <= shifter;
                         state <= RECEIVER_ACK_PREP;
-                    end else begin
+                    end 
+                    
+                    else begin
                         bit_cnt <= bit_cnt - 1;
                         state   <= READ_PREP;
                     end
