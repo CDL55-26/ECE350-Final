@@ -12,7 +12,7 @@ module i2c_master(
     output reg       done, //comms done
     output reg       ack_error, //unintentional ACK during comm
     output reg       busy, //transaction currently going
-    output reg       scl, //scl 
+    output reg       scl, //scl pass to slave device via wire
     inout            sda //sda, can be spec as input and output, needs to be shared with ADC to communicate 
 );
 
@@ -29,9 +29,9 @@ localparam Idle                    = 5'd0, //param names for states
            Receive_Bit_Setup       = 5'd8,
            Receive_Bit_Clock       = 5'd9,
            Receive_Bit_Hold        = 5'd10,
-           Receive_Ack_Setup  = 5'd11,
-           Receive_Ack_Clock  = 5'd12,
-           Receive_Ack_Hold   = 5'd13,
+           Receive_Ack_Setup       = 5'd11,
+           Receive_Ack_Clock       = 5'd12,
+           Receive_Ack_Hold        = 5'd13,
            Repeat_Start            = 5'd14,
            Stop                    = 5'd15,
            Done                    = 5'd16,
