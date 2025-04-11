@@ -12,7 +12,10 @@ module i2c_master(
     output reg       done, //comms done
     output reg       ack_error, //unintentional ACK during comm
     output reg       busy, //transaction currently going
-    output reg       scl, //scl pass to slave device via wire
+
+    // Need to figure out how to connect these directly to IO pins, dont want to run through higher level modules
+    
+    output reg       scl, //scl pass to slave device via wire ****Will need to specify with IO pins somehow...***
     inout            sda //sda, can be spec as input and output, needs to be shared with ADC to communicate 
 );
 
