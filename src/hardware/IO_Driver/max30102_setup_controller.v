@@ -1,4 +1,4 @@
-module max30102_controller (
+module max30102_setup_controller (
     input            clk,         // system clock
     input            rst,         // global reset
     input            start,       // start configuration sequence flag
