@@ -1,10 +1,11 @@
 module max30102_setup_controller (
     input            clk,         // system clock
-    input            rst,         // global reset
+    input            global_rst,         // global reset
     input            start,       // start configuration sequence flag
     input            scl_tick,    // reduced-rate clock tick for FSM updates
-    output reg [7:0] data_out,    // for eventual read-back data (if needed)
-    output reg       ack_error    // indicates if an ACK error occurred
+    output reg       done_flag,
+    output reg [7:0] data_out,    // for eventual read-back data, dont think ill need for this module, just config for regs
+    output reg       error        // indicates if an ACK error occurred
 );
 
    // I2C device address (7-bit); MAX30102 default is 0x57.
@@ -46,6 +47,8 @@ module max30102_setup_controller (
    reg [7:0]   i2c_reg_addr;      // register address to write
    reg [7:0]   i2c_byte_count;    // number of bytes to transfer (always 1 here)
    reg [7:0]   i2c_data_in;       // data value to be written
+
+   reg         local_rst;         //local flag to reset after error or done
 
    // Wires from i2c_master instance
    wire [7:0]  i2c_data_out;
@@ -89,8 +92,10 @@ module max30102_setup_controller (
    //   write(0x0D, 0x24); // RED LED power
    // -------------------------------------------------------------------
    always @(posedge clk or posedge rst) begin
-      if (rst) begin
+      if (global_rst or local_rst) begin
          state           <= STATE_IDLE;
+         local_rst       <= 0;
+         done_flag       <= 0;
          i2c_start       <= 0;
          i2c_read        <= 0;
          i2c_device_addr <= I2C_ADD;
@@ -98,7 +103,7 @@ module max30102_setup_controller (
          i2c_byte_count  <= 8'd0;
          i2c_data_in     <= 8'd0;
          data_out        <= 8'd0;
-         ack_error       <= 0;
+         error           <= 0;
       end 
       else if (scl_tick) begin
          case (state)
@@ -315,12 +320,14 @@ module max30102_setup_controller (
            end
 
            STATE_DONE: begin
-              // Configuration sequence complete.
-              // Additional behavior may be added here.
+              done_flag <= 1;
+              local_rst <= 1; 
+              // return to Idle set
            end
 
            STATE_ERROR: begin
-              // Handle error condition.
+              error     <= 1;
+              local_rst <= 1;
            end
 
            default: state <= STATE_IDLE;
