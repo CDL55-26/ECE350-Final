@@ -4,7 +4,7 @@ module max30102_interface #(
     parameter ADDR_WIDTH   = 10, //RAM address width
     parameter DATA_WIDTH   = 32, //write 32 bits at a time = 4 bytes = 1 word
     //each sample is 6 bytes, will want to write 3 bytes of red/ir data and bad with an empty byte (a waste :/ )
-    parameter NUM_SAMPLES  = 500
+    parameter NUM_SAMPLES  = 1000 // 500 red, 500 IR
 )(
     input  clk, //sys clock
     input  rst, //global reset
@@ -31,7 +31,7 @@ module max30102_interface #(
         REG_LED1_PA     = 8'h0C,
         REG_LED2_PA     = 8'h0D;
 
-    localparam SAMPLE_BYTES = 6; //bytes per ADC sample
+    localparam SAMPLE_BYTES = 3; //bytes per Red or IR sample
     localparam CONFIG_NUM   = 4; //number of registers to configure, zero indexed 
 
     localparam [3:0] //states
@@ -52,7 +52,7 @@ module max30102_interface #(
     reg [$clog2(NUM_SAMPLES)-1:0] sample_index; //index for array of samples 
     reg [ADDR_WIDTH-1:0] ram_ptr; //ptr for writing to RAM address
 
-    reg [7:0] read_data_temp; //buffer for read data -> RAM
+    reg [23:0] read_data_temp; //buffer for read data (3 bytes)-> RAM
 
     reg [7:0] config_addr [0:CONFIG_NUM-1]; //array of addresses for config
     reg [7:0] config_data [0:CONFIG_NUM-1]; //array of data to write for config
@@ -91,19 +91,20 @@ module max30102_interface #(
                         config_index <= config_index + 1;
                 end
 
-                READ_WAIT: begin //wait for data rdy flag from i2c master, if ready, put read data into buffer
-                    if (axi_iic_ready)
-                        read_data_temp <= axi_iic_rdata;
+                READ_WAIT: begin
+                    if (axi_iic_ready) begin
+                        read_data_temp <= {read_data_temp[15:0], axi_iic_rdata}; //left shift data to store 3 bytes
+                        byte_count <= byte_count + 1; //increment byte count -> heading towards 3
+                    end
                 end
 
                 WRITE_RAM: begin
-                    ram_ptr    <= ram_ptr + 1; //increase RAM pointer by 1 
-                    byte_count <= byte_count + 1; //increase number of bytes written
-                    if (byte_count == SAMPLE_BYTES - 1) begin
-                        byte_count   <= 0; //if written a full sample, reset byte count
-                        sample_index <= sample_index + 1; //increase sample index
-                    end
+                    ram_ptr       <= ram_ptr + 1; //increment RAM pointer 
+                    byte_count    <= 0; //reset byte count to zero
+                    read_data_temp <= 24'b0; //reset temp buffer
+                    sample_index  <= sample_index + 1; //increase sample index -> heading towards 1000 now
                 end
+
                 DONE: begin
                     data_ready <= 1; //set global data ready flag high
                 end
@@ -147,7 +148,7 @@ module max30102_interface #(
 
             CONFIG_WAIT: begin
                 if (axi_iic_ready) begin
-                    if (config_index == CONFIG_NUM - 1)
+                    if (config_index + 1 == CONFIG_NUM)
                         next_state = CONFIG_DONE;
                     else
                         next_state = CONFIG_WRITE; //keep cycling through states untill all write data has been written
@@ -167,23 +168,27 @@ module max30102_interface #(
 
             READ_WAIT: begin
                 if (axi_iic_ready) //once byte transmitted, start RAM write
-                    next_state = WRITE_RAM;
+                    if(byte_count + 1 == SAMPLE_BYTES)
+                        next_state = WRITE_RAM;
+                    else
+                        next_state = READ_FIFO;
             end
 
             WRITE_RAM: begin
-                ram_we   = 1; //enable write
-                ram_data = {24'd0, read_data_temp}; //write byte to smemory, padded with zeros 
-                                                    //*****Will want to adjust logic to accumulate 3 bytes of data before writing to RAM, pad with just 1 byte of 0
-                if ((byte_count == SAMPLE_BYTES - 1) && (sample_index == NUM_SAMPLES - 1)) //if read full # of bytes and number of samples
+                ram_we   = 1;
+                ram_data = {8'd0, read_data_temp};
+                if (sample_index + 1 == NUM_SAMPLES)
                     next_state = DONE;
                 else
-                    next_state = READ_FIFO; //reset back to Read state, go through read and RAM write flow
+                    next_state = READ_FIFO;
             end
+
 
             DONE: begin
                 if (!start)
                     next_state = IDLE;
             end
+
             default: next_state = IDLE;
         endcase
     end
