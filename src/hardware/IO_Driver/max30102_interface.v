@@ -1,5 +1,3 @@
-`timescale 1ns/1ps
-
 module max30102_interface #(
     parameter ADDR_WIDTH   = 10, //RAM address width
     parameter DATA_WIDTH   = 32, //write 32 bits at a time = 4 bytes = 1 word
