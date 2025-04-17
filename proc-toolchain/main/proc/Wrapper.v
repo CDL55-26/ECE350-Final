@@ -56,6 +56,7 @@ module Wrapper (
 		rData, regA, regB,
 		memAddr, memDataIn, memDataOut;
 	
+	wire reset;
 	assign reset = ~reset_rtl_0;
 
 	// IOBUFs to route bidirectional I2C lines to FPGA pins
