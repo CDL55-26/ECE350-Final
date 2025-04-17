@@ -81,7 +81,6 @@ module Wrapper (
 
 /*End Wires for max interface*/
 
-
 	// ADD YOUR MEMORY FILE HERE
 	localparam INSTR_FILE = "";
 	
