@@ -7,6 +7,7 @@ module max30102_interface #(
     input  clk, //sys clock
     input  rst, //global reset
     input  start, //start flag fo setup + data read
+    output reg busy, //shits going on
     output reg data_ready,
 
     output reg        axi_iic_valid, //not sure
@@ -87,8 +88,11 @@ module max30102_interface #(
             case (state)
                 IDLE: begin
                     IR_active <= 0;
-                    if (start)
+                    busy <= 0;
+                    if (start) begin
                         config_index <= 0;
+                        busy <= 1;
+                    end
                 end
 
                 CONFIG_WAIT: begin
@@ -117,6 +121,7 @@ module max30102_interface #(
 
                 DONE: begin
                     data_ready <= 1; //set global data ready flag high
+                    busy <= 0; //turn off busy flag
                 end
 
                 default: begin

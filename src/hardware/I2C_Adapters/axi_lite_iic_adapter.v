@@ -1,4 +1,4 @@
-`timescale 1ns/1ps
+
 
 module axi_lite_iic_adapter #(
     // Widths of the AXI‑Lite interface
