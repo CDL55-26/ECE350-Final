@@ -1,29 +1,30 @@
 `timescale 1ns / 1ps
 module i2c_controller #(
-    parameter integer PRESCALE       = 16'd250,
-    parameter         STOP_ON_IDLE   = 1
+    parameter integer PRESCALE       = 16'd250, //scale factor for i2c clock 50mHz -> 100kHz 50e6 /(4 * 100e3) = 250
+    parameter         STOP_ON_IDLE   = 1 //if nothing being activley transmitted, send stop condition
+                                         // currently manually stopping
 )(
     input              start,
-    input  wire        clk,
+    input  wire        clk, //global clock 50 mHz rn
     input  wire        rst,
 
-    output reg  [23:0] sample_red_out,
+    output reg  [23:0] sample_red_out, //buffer to send Red and IR data
     output reg  [23:0] sample_ir_out,
 
-    output wire [15:0] controller_LED,
+    output wire [15:0] controller_LED, //debug LEDs
 
-    inout  wire        i2c_scl,
+    inout  wire        i2c_scl, //sda and scl lines
     inout  wire        i2c_sda
 );
 
     wire scl_o, scl_t, scl_i;
     wire sda_o, sda_t, sda_i;
 
-    IOBUF scl_buf (
-        .IO  (i2c_scl),
-        .I   (scl_o),
-        .T   (scl_t),
-        .O   (scl_i)
+    IOBUF scl_buf ( //Verilog primitive, allow inout wire functionality (must release for i2c slave)
+        .IO  (i2c_scl), //actual pin
+        .I   (scl_o), //value to drive onto line
+        .T   (scl_t), //tristate control
+        .O   (scl_i) //value read from line
     );
 
     IOBUF sda_buf (
@@ -33,6 +34,7 @@ module i2c_controller #(
         .O   (sda_i)
     );
 
+    //setup for i2c_master module
     reg  [6:0]  ctrl_cmd_address;
     reg         ctrl_cmd_start, ctrl_cmd_stop, ctrl_cmd_read, ctrl_cmd_write, ctrl_cmd_write_multiple;
     reg         ctrl_cmd_valid;
@@ -80,21 +82,46 @@ module i2c_controller #(
         .stop_on_idle         (STOP_ON_IDLE)        // O: auto STOP if idle
     );
 
-    localparam [4:0] IDLE              = 5'd0,
-                     START_TRANSAC     = 5'd1,
-                     WRITE_ADDRESS     = 5'd2,
-                     WRITE_DATA        = 5'd3,
-                     END_TRANSAC       = 5'd4,
-                     RESTART_TRANSAC   = 5'd5,
-                     STALL             = 5'd6;
+    //states
+    localparam [4:0] IDLE               = 5'd0,
+                 CFG_START_TRANSAC      = 5'd1,
+                 CFG_WRITE_ADDRESS      = 5'd2,
+                 CFG_WRITE_DATA         = 5'd3,
+                 CFG_END_TRANSAC        = 5'd4,
+                 
+                 POLL_START_TRANSAC     = 5'd5,
+                 POLL_WRITE_ADDRESS     = 5'd6,
+                 POLL_RESTART_TRANSAC   = 5'd7,
+                 POLL_READ_DATA         = 5'd8,
+                 POLL_END_TRANSAC       = 5'd9,
+                 
+                 SAMP_START_TRANSAC     = 5'd10,
+                 SAMP_WRITE_ADDRESS     = 5'd11,
+                 SAMP_RESTART_TRANSAC   = 5'd12,
+                 SAMP_READ_DATA         = 5'd13;
+
 
     reg [4:0] state;
 
-    // ROM Block
+    // MAX Registers
     localparam [6:0] MAX30102_ADDR = 7'h57;
+    
     localparam [7:0] FIFO_DATA_REG = 8'h07; // TODO -> need to write to FIFO then restart
+    localparam [7:0] FIFO_WR_PTR   = 8'h07;
+    localparam [7:0] FIFO_RD_PTR   = 8'h07;
 
-    reg [2:0] config_index;
+    localparam PTR_ROM_SIZE = 2;
+    reg [7:0] fifo_ptr_add [0:PTR_ROM_SIZE-1];
+    
+    //mini-ROM for write ptr/read ptr addresses
+    initial begin
+        fifo_ptr_add[0] = FIFO_WR_PTR;
+        fifo_ptr_add[1] = FIFO_RD_PTR;
+    end
+
+    // ROM Block
+
+    reg [2:0] config_index; //index into ROM block
 
     localparam [7:0] REG_MODE_CONFIG        = 8'h09;
     localparam [7:0] REG_SPO2_CONFIG        = 8'h0A;
@@ -116,12 +143,11 @@ module i2c_controller #(
         config_register_addr[2] = REG_LED1_PA;           config_register_data[2] = LED_CURRENT_25MA;
         config_register_addr[3] = REG_LED2_PA;           config_register_data[3] = LED_CURRENT_25MA;
         config_register_addr[4] = FIFO_CFG_ROLLOVER;     config_register_data[4] = FIFO_CFG_ROLLOVER_NOINT;
-        //config_register_addr[5] = FIFO_DATA_REG; //do not delete, this is meant to be last write before restart
     end
 
     
     always @(posedge clk or posedge rst) begin
-        if (rst) begin
+        if (rst) begin //reset all i2c_master control lines on reset
             ctrl_cmd_valid         <= 0;
             ctrl_cmd_start         <= 0;
             ctrl_cmd_write         <= 0;
@@ -139,15 +165,17 @@ module i2c_controller #(
             state                  <= IDLE;
         end 
         else begin
-            ctrl_cmd_valid         <= 0;
-            if (i2cm_data_tvalid) begin
+            ctrl_cmd_valid         <= 0; //reset cmd_valid each tick, must manually overide
+
+            if (i2cm_data_tvalid) begin //If master asserts valid data, set tready flag (t for transfer apparently)
                 ctrl_data_tready <= 1;
-            end else begin
+            end 
+            else begin
                 ctrl_data_tready <= 0;
             end
 
             case (state)
-                IDLE: begin
+                IDLE: begin //set lines to zero in idle
                     ctrl_cmd_start         <= 0;
                     ctrl_cmd_write         <= 0;
                     ctrl_cmd_write_multiple <= 0;
@@ -157,35 +185,35 @@ module i2c_controller #(
                     ctrl_data_tlast        <= 0;
                     
                     if (start) begin
-                        state <= START_TRANSAC;
+                        state <= CFG_START_TRANSAC;
                     end
                 end
 
-                START_TRANSAC: begin
+                CFG_START_TRANSAC: begin
+                    //Cluster for start signal
                     ctrl_cmd_start   <= 1;
-                    ctrl_cmd_write   <= 0;
-                    ctrl_cmd_write_multiple <= 1;
                     ctrl_cmd_stop    <= 0;
+                    ctrl_cmd_write_multiple <= 1;
                     ctrl_cmd_address <= MAX30102_ADDR;
-                    
                     ctrl_cmd_valid   <= 1;
                     
+                    // *** KEY LOGIC, make sure valid and cmd_ready flag high -> START handshake
                     if (ctrl_cmd_valid && i2cm_cmd_ready) begin
-                        ctrl_cmd_valid <= 0;
+                        ctrl_cmd_valid <= 0; //turn off valid and other signals NEXT clock cycle
                         ctrl_cmd_start <= 0;
-                        ctrl_cmd_write_multiple <= 0;
+                        ctrl_cmd_write_multiple <= 0; //turned off for clarity if vald = 0, nothing else matters
                         state <= WRITE_ADDRESS;
                     end
                 end
 
                 WRITE_ADDRESS: begin
                    
-                    ctrl_data_tdata  <= config_register_addr[config_index];
-                    ctrl_data_tvalid <= 1;
-                    ctrl_data_tlast  <= 0; 
+                    ctrl_data_tdata  <= config_register_addr[config_index]; //start writing registers from ROM
+                    ctrl_data_tvalid <= 1; //set write data on line and present tvalid flag 
+                    ctrl_data_tlast  <= 0; //make sure tlast not presented
                     
-                    if (ctrl_data_tvalid && i2cm_data_tready) begin
-                        ctrl_data_tvalid <= 0;
+                    if (ctrl_data_tvalid && i2cm_data_tready) begin //handshake for master latching data
+                        ctrl_data_tvalid <= 0; //reset valid NEXT cycle <- very important, i think
                         state <= WRITE_DATA;
                     end
                 end
@@ -193,7 +221,7 @@ module i2c_controller #(
                 WRITE_DATA: begin
                     ctrl_data_tdata  <= config_register_data[config_index];
                     ctrl_data_tvalid <= 1;
-                    ctrl_data_tlast  <= 1; 
+                    ctrl_data_tlast  <= 1; //last byte in sequence to write, set tlast with it 
                     
                     if (ctrl_data_tvalid && i2cm_data_tready) begin
                         ctrl_data_tvalid <= 0;
@@ -202,7 +230,7 @@ module i2c_controller #(
                 end
 
                 END_TRANSAC: begin
-                    ctrl_cmd_stop    <= 1;
+                    ctrl_cmd_stop    <= 1; //stop cluster
                     ctrl_cmd_valid   <= 1;
     
                     if (ctrl_cmd_valid && i2cm_cmd_ready) begin
@@ -211,15 +239,12 @@ module i2c_controller #(
                         
                         if (config_index == CONFIG_TABLE_SIZE - 1) begin
                             state <= STALL;
-                        end else begin
+                        end 
+                        else begin
                             config_index <= config_index + 1;
-                            state <= START_TRANSAC;
+                            state <= CFG_START_TRANSAC;
                         end
                     end
-                end
-
-                RESTART_TRANSAC: begin
-                    state <= START_TRANSAC;
                 end
 
                 STALL: begin
