@@ -1,6 +1,6 @@
 `timescale 1ns / 1ps
 module i2c_controller #(
-    parameter integer PRESCALE       = 16'd125,
+    parameter integer PRESCALE       = 16'd250,
     parameter         STOP_ON_IDLE   = 1
 )(
     input              start,
@@ -98,11 +98,10 @@ module i2c_controller #(
                      RESTART_TRANSAC   = 5'd5;
 
     reg [4:0] state;
-    reg [4:0] next_state;
 
     // ROM Block
     localparam [6:0] MAX30102_ADDR = 7'h57;
-    localparam [7:0] FIFO_DATA_REG = 8'h07;
+    localparam [7:0] FIFO_DATA_REG = 8'h07; // TODO -> need to write to FIFO then restart
 
     reg [2:0] config_index;
 
@@ -126,121 +125,86 @@ module i2c_controller #(
         config_register_addr[2] = REG_LED1_PA;           config_register_data[2] = LED_CURRENT_25MA;
         config_register_addr[3] = REG_LED2_PA;           config_register_data[3] = LED_CURRENT_25MA;
         config_register_addr[4] = FIFO_CFG_ROLLOVER;     config_register_data[4] = FIFO_CFG_ROLLOVER_NOINT;
-        config_register_addr[5] = FIFO_DATA_REG; //do not delete, this is meant to be last write before restart
+        //config_register_addr[5] = FIFO_DATA_REG; //do not delete, this is meant to be last write before restart
     end
 
     // ------------------------------------------------------------------------
     // Sequential FSM Logic
     // ------------------------------------------------------------------------
     always @(posedge clk or posedge rst) begin
-        if (rst) begin
-            ctrl_cmd_address <= 0;
-            ctrl_cmd_start <= 0;
-            ctrl_cmd_read <= 0;
-            ctrl_cmd_write <= 0;
-            ctrl_cmd_write_multiple <= 0;
-            ctrl_cmd_stop <= 0;
-            ctrl_cmd_valid <= 0;
+    if (rst) begin
+        ctrl_cmd_valid         <= 0;
+        ctrl_cmd_start         <= 0;
+        ctrl_cmd_write         <= 0;
+        ctrl_cmd_stop          <= 0;
+        ctrl_cmd_address       <= 0;
 
-            ctrl_data_tdata <= 0;
-            ctrl_data_tvalid <= 0;
-            ctrl_data_tlast <= 0;
+        ctrl_data_tdata        <= 0;
+        ctrl_data_tvalid       <= 0;
+        ctrl_data_tlast        <= 0;
 
-            ctrl_data_tready <= 0;
-            config_index <= 0;
-            state <= IDLE;
-        end 
-        else begin
-            //Default zero, then override
-            ctrl_cmd_valid       <= 0;
-            ctrl_cmd_start       <= 0;
-            ctrl_cmd_write_multiple <= 0;
-            ctrl_cmd_stop        <= 0;
-            ctrl_data_tvalid     <= 0;
-            ctrl_data_tlast      <= 0;
-            state <= next_state;
-            case (state)
-                IDLE: begin
-                    ctrl_cmd_valid <= 0;
-                end
+        config_index           <= 0;
+        state                  <= IDLE;
+    end 
+    else begin
+        // Default: clear outputs unless overwritten in state
+        ctrl_cmd_valid         <= 0;
+        ctrl_cmd_start         <= 0;
+        ctrl_cmd_write         <= 0;
+        ctrl_cmd_stop          <= 0;
+        ctrl_data_tvalid       <= 0;
+        ctrl_data_tlast        <= 0;
 
-                START_TRANSAC: begin
-                    ctrl_cmd_address <= MAX30102_ADDR; //slave address
-                    ctrl_cmd_start   <= 1; //start command
-                    ctrl_cmd_stop    <= 0; //ensure stop is off
-                    ctrl_cmd_write_multiple <= 1; //going to write 2 bytes
-                    ctrl_cmd_valid <= 1;
-                end
-
-                WRITE_ADDRESS: begin
-                    ctrl_cmd_valid <= 0; //no new command
-                    ctrl_data_tdata <= config_register_addr[config_index]; //address to write to
-                    ctrl_data_tvalid <= 1;
-                end
-
-                WRITE_DATA: begin
-                    ctrl_data_tdata <= config_register_data[config_index];
-                    ctrl_data_tvalid <= 1; //valid byte ready
-                    ctrl_data_tlast <= 1; //assert high with last byte of write seq
-
-                end
-
-                END_TRANSAC: begin
-                    ctrl_cmd_start <= 0;
-                    ctrl_cmd_stop  <= 1;
-                    ctrl_cmd_valid <= 1;
-                end
-
-                RESTART_TRANSAC: begin
-                    ctrl_cmd_address <= MAX30102_ADDR;
-                    ctrl_cmd_start   <= 1;
-                    ctrl_cmd_read    <= 1;
-                    ctrl_cmd_valid   <= 1;
-                end
-            endcase
-        end
-    end
-
-    // ------------------------------------------------------------------------
-    // Combinational Next-State Logic
-    // ------------------------------------------------------------------------
-    always @(*) begin
-        next_state = state;
         case (state)
             IDLE: begin
-                if (start)
-                    next_state = START_TRANSAC;
+                if (start) begin
+                    state <= START_TRANSAC;
+                end
             end
 
             START_TRANSAC: begin
+                ctrl_cmd_valid   <= 1; //valid command
+                ctrl_cmd_start   <= 1;
+                ctrl_cmd_write_multiple   <= 1;
+                ctrl_cmd_stop    <= 0; // make stop low for effect
+                ctrl_cmd_address <= MAX30102_ADDR;
                 if (i2cm_cmd_ready)
-                    next_state = WRITE_ADDRESS;
+                    state <= WRITE_ADDRESS;
             end
 
-            //Pobably need to use seperate branch to write the final FIFO reg byte, need to specify singal write
             WRITE_ADDRESS: begin
-                if (i2cm_data_tready) begin
-                    next_state = WRITE_DATA;
-                end
+                ctrl_data_tdata  <= config_register_addr[config_index];
+                ctrl_data_tvalid <= 1;
+                ctrl_data_tlast  <= 0; //not the last byte
+                if (i2cm_data_tready)
+                    state <= WRITE_DATA;
             end
 
             WRITE_DATA: begin
+                ctrl_data_tdata  <= config_register_data[config_index];
+                ctrl_data_tvalid <= 1;
+                ctrl_data_tlast  <= 1; // Final byte of burst
                 if (i2cm_data_tready)
-                    next_state = END_TRANSAC;
+                    state <= END_TRANSAC;
             end
 
             END_TRANSAC: begin
-                if (i2cm_cmd_ready && (config_index != CONFIG_TABLE_SIZE - 1)) begin
-                    next_state = START_TRANSAC;
+                ctrl_cmd_valid   <= 1;
+                ctrl_cmd_stop    <= 1; // Send STOP
+                ctrl_cmd_start   <= 0; //make sure start not on
+
+                if (i2cm_cmd_ready) begin
+                    if (config_index == CONFIG_TABLE_SIZE - 1)
+                        state <= IDLE;
+                    else 
+                    begin
+                        config_index <= config_index + 1;
+                        state        <= START_TRANSAC;
+                    end
                 end
             end
-
-            RESTART_TRANSAC: begin
-                if (i2cm_cmd_ready)
-                    next_state = IDLE; // **DUMMY transition for now, trying to turn on LED
-            end
-
         endcase
     end
+end
 
 endmodule
