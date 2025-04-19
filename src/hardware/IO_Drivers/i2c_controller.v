@@ -1,4 +1,4 @@
-timescale 1ns / 1ps
+`timescale 1ns / 1ps
 module i2c_controller #(
     parameter integer PRESCALE       = 16'd250,
     parameter         STOP_ON_IDLE   = 1
@@ -16,9 +16,6 @@ module i2c_controller #(
     inout  wire        i2c_sda
 );
 
-    // ------------------------------------------------------------------------
-    // IOBUF Setup
-    // ------------------------------------------------------------------------
     wire scl_o, scl_t, scl_i;
     wire sda_o, sda_t, sda_i;
 
@@ -36,9 +33,6 @@ module i2c_controller #(
         .O   (sda_i)
     );
 
-    // ------------------------------------------------------------------------
-    // Signals to/from i2c_master
-    // ------------------------------------------------------------------------
     reg  [6:0]  ctrl_cmd_address;
     reg         ctrl_cmd_start, ctrl_cmd_stop, ctrl_cmd_read, ctrl_cmd_write, ctrl_cmd_write_multiple;
     reg         ctrl_cmd_valid;
@@ -52,9 +46,6 @@ module i2c_controller #(
     wire        i2cm_data_tvalid, i2cm_data_tlast;
     reg         ctrl_data_tready;
 
-    // ------------------------------------------------------------------------
-    // i2c_master instantiation
-    // ------------------------------------------------------------------------
     i2c_master i2c_m (
         .clk                  (clk),    // O: system clock
         .rst                  (rst),    // O: synchronous reset
@@ -89,9 +80,6 @@ module i2c_controller #(
         .stop_on_idle         (STOP_ON_IDLE)        // O: auto STOP if idle
     );
 
-    // ------------------------------------------------------------------------
-    // FSM States
-    // ------------------------------------------------------------------------
     localparam [4:0] IDLE              = 5'd0,
                      START_TRANSAC     = 5'd1,
                      WRITE_ADDRESS     = 5'd2,
@@ -131,141 +119,119 @@ module i2c_controller #(
         //config_register_addr[5] = FIFO_DATA_REG; //do not delete, this is meant to be last write before restart
     end
 
-    // ------------------------------------------------------------------------
-    // Sequential FSM Logic
-    // ------------------------------------------------------------------------
-    // Sequential FSM Logic
-always @(posedge clk or posedge rst) begin
-    if (rst) begin
-        ctrl_cmd_valid         <= 0;
-        ctrl_cmd_start         <= 0;
-        ctrl_cmd_write         <= 0;
-        ctrl_cmd_write_multiple <= 0;
-        ctrl_cmd_read          <= 0;
-        ctrl_cmd_stop          <= 0;
-        ctrl_cmd_address       <= 0;
+    
+    always @(posedge clk or posedge rst) begin
+        if (rst) begin
+            ctrl_cmd_valid         <= 0;
+            ctrl_cmd_start         <= 0;
+            ctrl_cmd_write         <= 0;
+            ctrl_cmd_write_multiple <= 0;
+            ctrl_cmd_read          <= 0;
+            ctrl_cmd_stop          <= 0;
+            ctrl_cmd_address       <= 0;
 
-        ctrl_data_tdata        <= 0;
-        ctrl_data_tvalid       <= 0;
-        ctrl_data_tlast        <= 0;
-        ctrl_data_tready       <= 0;
+            ctrl_data_tdata        <= 0;
+            ctrl_data_tvalid       <= 0;
+            ctrl_data_tlast        <= 0;
+            ctrl_data_tready       <= 0;
 
-        config_index           <= 0;
-        state                  <= IDLE;
-    end 
-    else begin
-        // Default: maintain current values unless explicitly changed
-        // Only clear one-shot signals
-        ctrl_cmd_valid         <= 0;
-        
-        // Handle reading data from the master
-        if (i2cm_data_tvalid) begin
-            ctrl_data_tready <= 1;
-        end else begin
-            ctrl_data_tready <= 0;
-        end
-
-        case (state)
-            IDLE: begin
-                // Clear all command signals in IDLE
-                ctrl_cmd_start         <= 0;
-                ctrl_cmd_write         <= 0;
-                ctrl_cmd_write_multiple <= 0;
-                ctrl_cmd_read          <= 0;
-                ctrl_cmd_stop          <= 0;
-                ctrl_data_tvalid       <= 0;
-                ctrl_data_tlast        <= 0;
-                
-                if (start) begin
-                    state <= START_TRANSAC;
-                end
+            config_index           <= 0;
+            state                  <= IDLE;
+        end 
+        else begin
+            ctrl_cmd_valid         <= 0;
+            if (i2cm_data_tvalid) begin
+                ctrl_data_tready <= 1;
+            end else begin
+                ctrl_data_tready <= 0;
             end
 
-            START_TRANSAC: begin
-                // Prepare command signals
-                ctrl_cmd_start   <= 1;
-                ctrl_cmd_write   <= 0;
-                ctrl_cmd_write_multiple <= 1;
-                ctrl_cmd_stop    <= 0;
-                ctrl_cmd_address <= MAX30102_ADDR;
-                
-                // Assert valid only when all signals are set up
-                ctrl_cmd_valid   <= 1;
-                
-                // Wait for master to accept command
-                if (ctrl_cmd_valid && i2cm_cmd_ready) begin
-                    // Move to next state once master accepts the command
-                    ctrl_cmd_valid <= 0;
-                    ctrl_cmd_start <= 0;
+            case (state)
+                IDLE: begin
+                    ctrl_cmd_start         <= 0;
+                    ctrl_cmd_write         <= 0;
                     ctrl_cmd_write_multiple <= 0;
-                    state <= WRITE_ADDRESS;
-                end
-            end
-
-            WRITE_ADDRESS: begin
-                // Setup register address to write
-                ctrl_data_tdata  <= config_register_addr[config_index];
-                ctrl_data_tvalid <= 1;
-                ctrl_data_tlast  <= 0; // Not the last byte
-                
-                // Wait for master to accept the data
-                if (ctrl_data_tvalid && i2cm_data_tready) begin
-                    // Clear valid once data is accepted
-                    ctrl_data_tvalid <= 0;
-                    state <= WRITE_DATA;
-                end
-            end
-
-            WRITE_DATA: begin
-                // Setup register data to write
-                ctrl_data_tdata  <= config_register_data[config_index];
-                ctrl_data_tvalid <= 1;
-                ctrl_data_tlast  <= 1; // Last byte of current transaction
-                
-                // Wait for master to accept the data
-                if (ctrl_data_tvalid && i2cm_data_tready) begin
-                    // Clear valid once data is accepted
-                    ctrl_data_tvalid <= 0;
-                    state <= END_TRANSAC;
-                end
-            end
-
-            END_TRANSAC: begin
-                // Issue STOP condition
-                ctrl_cmd_stop    <= 1;
-                ctrl_cmd_valid   <= 1;
-                
-                // Wait for master to accept the command
-                if (ctrl_cmd_valid && i2cm_cmd_ready) begin
-                    // Clear signals once command is accepted
-                    ctrl_cmd_valid <= 0;
-                    ctrl_cmd_stop  <= 0;
+                    ctrl_cmd_read          <= 0;
+                    ctrl_cmd_stop          <= 0;
+                    ctrl_data_tvalid       <= 0;
+                    ctrl_data_tlast        <= 0;
                     
-                    if (config_index == CONFIG_TABLE_SIZE - 1) begin
-                        state <= STALL;
-                    end else begin
-                        config_index <= config_index + 1;
+                    if (start) begin
                         state <= START_TRANSAC;
                     end
                 end
-            end
 
-            RESTART_TRANSAC: begin
-                // This state isn't used in current implementation
-                // But keeping it for future expansion
-                state <= START_TRANSAC;
-            end
+                START_TRANSAC: begin
+                    ctrl_cmd_start   <= 1;
+                    ctrl_cmd_write   <= 0;
+                    ctrl_cmd_write_multiple <= 1;
+                    ctrl_cmd_stop    <= 0;
+                    ctrl_cmd_address <= MAX30102_ADDR;
+                    
+                    ctrl_cmd_valid   <= 1;
+                    
+                    if (ctrl_cmd_valid && i2cm_cmd_ready) begin
+                        ctrl_cmd_valid <= 0;
+                        ctrl_cmd_start <= 0;
+                        ctrl_cmd_write_multiple <= 0;
+                        state <= WRITE_ADDRESS;
+                    end
+                end
 
-            STALL: begin
-                // Do nothing, prevent issues with button bouncing
-            end
-            
-            default: state <= IDLE;
-        endcase
+                WRITE_ADDRESS: begin
+                   
+                    ctrl_data_tdata  <= config_register_addr[config_index];
+                    ctrl_data_tvalid <= 1;
+                    ctrl_data_tlast  <= 0; 
+                    
+                    if (ctrl_data_tvalid && i2cm_data_tready) begin
+                        ctrl_data_tvalid <= 0;
+                        state <= WRITE_DATA;
+                    end
+                end
+
+                WRITE_DATA: begin
+                    ctrl_data_tdata  <= config_register_data[config_index];
+                    ctrl_data_tvalid <= 1;
+                    ctrl_data_tlast  <= 1; 
+                    
+                    if (ctrl_data_tvalid && i2cm_data_tready) begin
+                        ctrl_data_tvalid <= 0;
+                        state <= END_TRANSAC;
+                    end
+                end
+
+                END_TRANSAC: begin
+                    ctrl_cmd_stop    <= 1;
+                    ctrl_cmd_valid   <= 1;
+    
+                    if (ctrl_cmd_valid && i2cm_cmd_ready) begin
+                        ctrl_cmd_valid <= 0;
+                        ctrl_cmd_stop  <= 0;
+                        
+                        if (config_index == CONFIG_TABLE_SIZE - 1) begin
+                            state <= STALL;
+                        end else begin
+                            config_index <= config_index + 1;
+                            state <= START_TRANSAC;
+                        end
+                    end
+                end
+
+                RESTART_TRANSAC: begin
+                    state <= START_TRANSAC;
+                end
+
+                STALL: begin
+                    // Do nothing, prevent issues with button bouncing
+                end
+                
+                default: state <= IDLE;
+            endcase
+        end
     end
-end
 
-assign controller_LED[5:0] = state;
-assign controller_LED[15:6] = 10'b0;
+    assign controller_LED[5:0] = state;
+    assign controller_LED[15:6] = 10'b0;
 
 endmodule
