@@ -1,4 +1,4 @@
-`timescale 1ns / 1ps
+timescale 1ns / 1ps
 module i2c_controller #(
     parameter integer PRESCALE       = 16'd250,
     parameter         STOP_ON_IDLE   = 1
@@ -141,6 +141,7 @@ always @(posedge clk or posedge rst) begin
         ctrl_cmd_start         <= 0;
         ctrl_cmd_write         <= 0;
         ctrl_cmd_write_multiple <= 0;
+        ctrl_cmd_read          <= 0;
         ctrl_cmd_stop          <= 0;
         ctrl_cmd_address       <= 0;
 
@@ -153,63 +154,106 @@ always @(posedge clk or posedge rst) begin
         state                  <= IDLE;
     end 
     else begin
-        // Default: clear outputs unless overwritten in state
+        // Default: maintain current values unless explicitly changed
+        // Only clear one-shot signals
         ctrl_cmd_valid         <= 0;
-        ctrl_cmd_start         <= 0;
-        ctrl_cmd_write         <= 0;
-        ctrl_cmd_stop          <= 0;
-        ctrl_data_tvalid       <= 0;
-        ctrl_data_tlast        <= 0;
+        
+        // Handle reading data from the master
+        if (i2cm_data_tvalid) begin
+            ctrl_data_tready <= 1;
+        end else begin
+            ctrl_data_tready <= 0;
+        end
 
         case (state)
             IDLE: begin
+                // Clear all command signals in IDLE
+                ctrl_cmd_start         <= 0;
+                ctrl_cmd_write         <= 0;
                 ctrl_cmd_write_multiple <= 0;
+                ctrl_cmd_read          <= 0;
+                ctrl_cmd_stop          <= 0;
+                ctrl_data_tvalid       <= 0;
+                ctrl_data_tlast        <= 0;
+                
                 if (start) begin
                     state <= START_TRANSAC;
                 end
             end
 
             START_TRANSAC: begin
-                ctrl_cmd_valid   <= 1;
+                // Prepare command signals
                 ctrl_cmd_start   <= 1;
-                ctrl_cmd_write   <= 1;
-                ctrl_cmd_write_multiple <= 0;
+                ctrl_cmd_write   <= 0;
+                ctrl_cmd_write_multiple <= 1;
                 ctrl_cmd_stop    <= 0;
                 ctrl_cmd_address <= MAX30102_ADDR;
-                if (i2cm_cmd_ready)
+                
+                // Assert valid only when all signals are set up
+                ctrl_cmd_valid   <= 1;
+                
+                // Wait for master to accept command
+                if (ctrl_cmd_valid && i2cm_cmd_ready) begin
+                    // Move to next state once master accepts the command
+                    ctrl_cmd_valid <= 0;
+                    ctrl_cmd_start <= 0;
+                    ctrl_cmd_write_multiple <= 0;
                     state <= WRITE_ADDRESS;
+                end
             end
 
             WRITE_ADDRESS: begin
-                if (i2cm_data_tready) begin
-                    ctrl_data_tdata  <= config_register_addr[config_index];
-                    ctrl_data_tvalid <= 1;
-                    ctrl_data_tlast  <= 0;
+                // Setup register address to write
+                ctrl_data_tdata  <= config_register_addr[config_index];
+                ctrl_data_tvalid <= 1;
+                ctrl_data_tlast  <= 0; // Not the last byte
+                
+                // Wait for master to accept the data
+                if (ctrl_data_tvalid && i2cm_data_tready) begin
+                    // Clear valid once data is accepted
+                    ctrl_data_tvalid <= 0;
                     state <= WRITE_DATA;
                 end
             end
 
             WRITE_DATA: begin
-                if (i2cm_data_tready) begin
-                    ctrl_data_tdata  <= config_register_data[config_index];
-                    ctrl_data_tvalid <= 1;
-                    ctrl_data_tlast  <= 1;
+                // Setup register data to write
+                ctrl_data_tdata  <= config_register_data[config_index];
+                ctrl_data_tvalid <= 1;
+                ctrl_data_tlast  <= 1; // Last byte of current transaction
+                
+                // Wait for master to accept the data
+                if (ctrl_data_tvalid && i2cm_data_tready) begin
+                    // Clear valid once data is accepted
+                    ctrl_data_tvalid <= 0;
                     state <= END_TRANSAC;
                 end
             end
 
             END_TRANSAC: begin
-                ctrl_cmd_valid   <= 1;
+                // Issue STOP condition
                 ctrl_cmd_stop    <= 1;
+                ctrl_cmd_valid   <= 1;
                 
-                if (i2cm_cmd_ready) begin
+                // Wait for master to accept the command
+                if (ctrl_cmd_valid && i2cm_cmd_ready) begin
+                    // Clear signals once command is accepted
+                    ctrl_cmd_valid <= 0;
+                    ctrl_cmd_stop  <= 0;
+                    
                     if (config_index == CONFIG_TABLE_SIZE - 1) begin
-                        state <= IDLE;
+                        state <= STALL;
                     end else begin
                         config_index <= config_index + 1;
-                        state        <= START_TRANSAC;
+                        state <= START_TRANSAC;
                     end
                 end
+            end
+
+            RESTART_TRANSAC: begin
+                // This state isn't used in current implementation
+                // But keeping it for future expansion
+                state <= START_TRANSAC;
             end
 
             STALL: begin
