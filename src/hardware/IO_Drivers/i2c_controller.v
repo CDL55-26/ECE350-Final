@@ -112,7 +112,9 @@ module i2c_controller #(
 
     localparam PTR_ROM_SIZE = 2;
     reg [7:0] fifo_ptr_add [0:PTR_ROM_SIZE-1];
-    
+
+    reg fifo_ptr_index; //size should be log2(PTR_ROM_SIZE)
+
     //mini-ROM for write ptr/read ptr addresses
     initial begin
         fifo_ptr_add[0] = FIFO_WR_PTR;
@@ -120,7 +122,6 @@ module i2c_controller #(
     end
 
     // ROM Block
-
     reg [2:0] config_index; //index into ROM block
 
     localparam [7:0] REG_MODE_CONFIG        = 8'h09;
@@ -162,6 +163,8 @@ module i2c_controller #(
             ctrl_data_tready       <= 0;
 
             config_index           <= 0;
+            fifo_ptr_index         <= 0;
+
             state                  <= IDLE;
         end 
         else begin
@@ -202,11 +205,11 @@ module i2c_controller #(
                         ctrl_cmd_valid <= 0; //turn off valid and other signals NEXT clock cycle
                         ctrl_cmd_start <= 0;
                         ctrl_cmd_write_multiple <= 0; //turned off for clarity if vald = 0, nothing else matters
-                        state <= WRITE_ADDRESS;
+                        state <= CFG_WRITE_ADDRESS;
                     end
                 end
 
-                WRITE_ADDRESS: begin
+                CFG_WRITE_ADDRESS: begin
                    
                     ctrl_data_tdata  <= config_register_addr[config_index]; //start writing registers from ROM
                     ctrl_data_tvalid <= 1; //set write data on line and present tvalid flag 
@@ -214,22 +217,22 @@ module i2c_controller #(
                     
                     if (ctrl_data_tvalid && i2cm_data_tready) begin //handshake for master latching data
                         ctrl_data_tvalid <= 0; //reset valid NEXT cycle <- very important, i think
-                        state <= WRITE_DATA;
+                        state <= CFG_WRITE_DATA;
                     end
                 end
 
-                WRITE_DATA: begin
+                CFG_WRITE_DATA: begin
                     ctrl_data_tdata  <= config_register_data[config_index];
                     ctrl_data_tvalid <= 1;
                     ctrl_data_tlast  <= 1; //last byte in sequence to write, set tlast with it 
                     
                     if (ctrl_data_tvalid && i2cm_data_tready) begin
                         ctrl_data_tvalid <= 0;
-                        state <= END_TRANSAC;
+                        state <= CFG_END_TRANSAC;
                     end
                 end
 
-                END_TRANSAC: begin
+                CFG_END_TRANSAC: begin
                     ctrl_cmd_stop    <= 1; //stop cluster
                     ctrl_cmd_valid   <= 1;
     
@@ -238,13 +241,70 @@ module i2c_controller #(
                         ctrl_cmd_stop  <= 0;
                         
                         if (config_index == CONFIG_TABLE_SIZE - 1) begin
-                            state <= STALL;
+                            state <= POLL_START_TRANSAC;
                         end 
                         else begin
                             config_index <= config_index + 1;
                             state <= CFG_START_TRANSAC;
                         end
                     end
+                end
+
+                POLL_START_TRANSAC: begin
+                    //Cluster for start signal
+                    ctrl_cmd_start   <= 1;
+                    ctrl_cmd_stop    <= 0;
+                    ctrl_cmd_write   <= 1; //writing 1 byte
+                    ctrl_cmd_address <= MAX30102_ADDR;
+                    ctrl_cmd_valid   <= 1;
+                    
+                    // *** KEY LOGIC, make sure valid and cmd_ready flag high -> START handshake
+                    if (ctrl_cmd_valid && i2cm_cmd_ready) begin
+                        ctrl_cmd_valid <= 0; //turn off valid and other signals NEXT clock cycle
+                        ctrl_cmd_start <= 0; //no new starts
+                        ctrl_cmd_write <= 0; //turned off for clarity if vald = 0, nothing else matters
+                        state <= POLL_WRITE_ADDRESS;
+                    end
+                end
+
+                POLL_WRITE_ADDRESS: begin
+                    ctrl_data_tdata  <= fifo_ptr_add[fifo_ptr_index]; //start writing ptr addresses from mini-ROM
+                    ctrl_data_tvalid <= 1; //set write data on line and present tvalid flag 
+
+                    if (ctrl_data_tvalid && i2cm_data_tready) begin //handshake for master latching data
+                        ctrl_data_tvalid <= 0; //reset valid NEXT cycle <- very important, i think
+                        state <= POLL_RESTART_TRANSAC;
+                    end
+                end
+
+                POLL_RESTART_TRANSAC: begin
+                    ctrl_cmd_start   <= 1; //issuing a restart
+                    ctrl_cmd_stop    <= 0; //ensure stop off
+                    ctrl_cmd_read   <= 1; //READING 1 byte
+                    ctrl_cmd_address <= MAX30102_ADDR;
+                    ctrl_cmd_valid   <= 1;
+                    
+                    // *** KEY LOGIC, make sure valid and cmd_ready flag high -> START handshake
+                    if (ctrl_cmd_valid && i2cm_cmd_ready) begin
+                        ctrl_cmd_valid <= 0; //turn off valid and other signals NEXT clock cycle
+                        ctrl_cmd_start <= 0; //no new starts
+                        ctrl_cmd_read <= 0; //turned off for clarity if vald = 0, nothing else matters
+                        state <= POLL_READ_DATA;
+                    end
+                end
+
+                POLL_READ_DATA begin
+                    ctrl_cmd_read   <= 1; //Re-assert read flag
+                    ctrl_cmd_address <= MAX30102_ADDR; //Re-assert slave address
+                    ctrl_cmd_valid   <= 1; //Re-assert valid
+                    
+                    if (ctrl_cmd_valid && i2cm_cmd_ready) begin
+                        ctrl_cmd_valid <= 0; //turn off valid and other signals NEXT clock cycle
+                        ctrl_cmd_start <= 0; //no new starts
+                        ctrl_cmd_read <= 0; //turned off for clarity if vald = 0, nothing else matters
+                        state <= POLL_READ_DATA;
+                    end
+
                 end
 
                 STALL: begin
