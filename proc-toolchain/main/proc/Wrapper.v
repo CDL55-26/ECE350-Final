@@ -99,6 +99,7 @@ module Wrapper (
         .rst            (reset),
         .sample_red_out (red_sample),
         .sample_ir_out  (ir_sample),
+		.controller_LED (LED),
         .i2c_scl        (scl),
         .i2c_sda        (sda)
     );

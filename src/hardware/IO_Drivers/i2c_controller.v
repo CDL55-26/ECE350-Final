@@ -10,6 +10,8 @@ module i2c_controller #(
     output reg  [23:0] sample_red_out,
     output reg  [23:0] sample_ir_out,
 
+    output wire [15:0] controller_LED,
+
     inout  wire        i2c_scl,
     inout  wire        i2c_sda
 );
@@ -96,6 +98,7 @@ module i2c_controller #(
                      WRITE_DATA        = 5'd3,
                      END_TRANSAC       = 5'd4,
                      RESTART_TRANSAC   = 5'd5;
+                     STALL             = 5'd6;
 
     reg [4:0] state;
 
@@ -109,12 +112,12 @@ module i2c_controller #(
     localparam [7:0] REG_SPO2_CONFIG        = 8'h0A;
     localparam [7:0] REG_LED1_PA            = 8'h0C;
     localparam [7:0] REG_LED2_PA            = 8'h0D;
-    localparam [7:0] FIFO_CFG_ROLLOVER      = 8'h10;
+    localparam [7:0] FIFO_CFG_ROLLOVER      = 8'h08;
 
     localparam [7:0] MODE_SPO2_EN               = 8'h03;
     localparam [7:0] SPO2_CFG_16UA_100SPS_18BIT = 8'hC7;
     localparam [7:0] LED_CURRENT_25MA           = 8'h7F;
-    localparam [7:0] FIFO_CFG_ROLLOVER_NOINT    = 8'h1F;
+    localparam [7:0] FIFO_CFG_ROLLOVER_NOINT    = 8'h10;
 
     localparam CONFIG_TABLE_SIZE = 5;
     reg [7:0] config_register_addr [0:CONFIG_TABLE_SIZE-1];
@@ -203,8 +206,15 @@ module i2c_controller #(
                     end
                 end
             end
+
+            STALL: begin
+                //do nothing, prevent issues with button bouncing
+            end
         endcase
     end
 end
+
+assign controller_LED[5:0] = state;
+assign controller_LED[15:6] = 10'b0;
 
 endmodule
