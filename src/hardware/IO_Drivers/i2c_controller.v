@@ -97,7 +97,7 @@ module i2c_controller #(
                      WRITE_ADDRESS     = 5'd2,
                      WRITE_DATA        = 5'd3,
                      END_TRANSAC       = 5'd4,
-                     RESTART_TRANSAC   = 5'd5;
+                     RESTART_TRANSAC   = 5'd5,
                      STALL             = 5'd6;
 
     reg [4:0] state;
@@ -134,17 +134,20 @@ module i2c_controller #(
     // ------------------------------------------------------------------------
     // Sequential FSM Logic
     // ------------------------------------------------------------------------
-    always @(posedge clk or posedge rst) begin
+    // Sequential FSM Logic
+always @(posedge clk or posedge rst) begin
     if (rst) begin
         ctrl_cmd_valid         <= 0;
         ctrl_cmd_start         <= 0;
         ctrl_cmd_write         <= 0;
+        ctrl_cmd_write_multiple <= 0;
         ctrl_cmd_stop          <= 0;
         ctrl_cmd_address       <= 0;
 
         ctrl_data_tdata        <= 0;
         ctrl_data_tvalid       <= 0;
         ctrl_data_tlast        <= 0;
+        ctrl_data_tready       <= 0;
 
         config_index           <= 0;
         state                  <= IDLE;
@@ -160,47 +163,49 @@ module i2c_controller #(
 
         case (state)
             IDLE: begin
+                ctrl_cmd_write_multiple <= 0;
                 if (start) begin
                     state <= START_TRANSAC;
                 end
             end
 
             START_TRANSAC: begin
-                ctrl_cmd_valid   <= 1; //valid command
+                ctrl_cmd_valid   <= 1;
                 ctrl_cmd_start   <= 1;
-                ctrl_cmd_write_multiple   <= 1;
-                ctrl_cmd_stop    <= 0; // make stop low for effect
+                ctrl_cmd_write   <= 1;
+                ctrl_cmd_write_multiple <= 0;
+                ctrl_cmd_stop    <= 0;
                 ctrl_cmd_address <= MAX30102_ADDR;
                 if (i2cm_cmd_ready)
                     state <= WRITE_ADDRESS;
             end
 
             WRITE_ADDRESS: begin
-                ctrl_data_tdata  <= config_register_addr[config_index];
-                ctrl_data_tvalid <= 1;
-                ctrl_data_tlast  <= 0; //not the last byte
-                if (i2cm_data_tready)
+                if (i2cm_data_tready) begin
+                    ctrl_data_tdata  <= config_register_addr[config_index];
+                    ctrl_data_tvalid <= 1;
+                    ctrl_data_tlast  <= 0;
                     state <= WRITE_DATA;
+                end
             end
 
             WRITE_DATA: begin
-                ctrl_data_tdata  <= config_register_data[config_index];
-                ctrl_data_tvalid <= 1;
-                ctrl_data_tlast  <= 1; // Final byte of burst
-                if (i2cm_data_tready)
+                if (i2cm_data_tready) begin
+                    ctrl_data_tdata  <= config_register_data[config_index];
+                    ctrl_data_tvalid <= 1;
+                    ctrl_data_tlast  <= 1;
                     state <= END_TRANSAC;
+                end
             end
 
             END_TRANSAC: begin
                 ctrl_cmd_valid   <= 1;
-                ctrl_cmd_stop    <= 1; // Send STOP
-                ctrl_cmd_start   <= 0; //make sure start not on
-
+                ctrl_cmd_stop    <= 1;
+                
                 if (i2cm_cmd_ready) begin
-                    if (config_index == CONFIG_TABLE_SIZE - 1)
+                    if (config_index == CONFIG_TABLE_SIZE - 1) begin
                         state <= IDLE;
-                    else 
-                    begin
+                    end else begin
                         config_index <= config_index + 1;
                         state        <= START_TRANSAC;
                     end
@@ -208,8 +213,10 @@ module i2c_controller #(
             end
 
             STALL: begin
-                //do nothing, prevent issues with button bouncing
+                // Do nothing, prevent issues with button bouncing
             end
+            
+            default: state <= IDLE;
         endcase
     end
 end
