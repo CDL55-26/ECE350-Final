@@ -92,8 +92,8 @@ module i2c_controller #(
                  POLL_START_TRANSAC     = 5'd5,
                  POLL_WRITE_ADDRESS     = 5'd6,
                  POLL_RESTART_TRANSAC   = 5'd7,
-                 POLL_READ_DATA         = 5'd8,
-                 POLL_END_TRANSAC       = 5'd9,
+                 POLL_WAIT_DATA         = 5'd8,
+                 POLL_CALC_SAMPLE       = 5'd9,
                  
                  SAMP_START_TRANSAC     = 5'd10,
                  SAMP_WRITE_ADDRESS     = 5'd11,
@@ -107,19 +107,24 @@ module i2c_controller #(
     localparam [6:0] MAX30102_ADDR = 7'h57;
     
     localparam [7:0] FIFO_DATA_REG = 8'h07; // TODO -> need to write to FIFO then restart
-    localparam [7:0] FIFO_WR_PTR   = 8'h07;
-    localparam [7:0] FIFO_RD_PTR   = 8'h07;
+    localparam [7:0] FIFO_WR_PTR   = 8'h04;
+    localparam [7:0] FIFO_RD_PTR   = 8'h06;
 
-    localparam PTR_ROM_SIZE = 2;
-    reg [7:0] fifo_ptr_add [0:PTR_ROM_SIZE-1];
+    localparam POLL_STAGE_WR = 1'b0;
+    localparam POLL_STAGE_RD = 1'b1;
+    reg fifo_ptr_stage;
 
-    reg fifo_ptr_index; //size should be log2(PTR_ROM_SIZE)
-
-    //mini-ROM for write ptr/read ptr addresses
+    reg [7:0] fifo_ptr_add [0:1];
     initial begin
         fifo_ptr_add[0] = FIFO_WR_PTR;
         fifo_ptr_add[1] = FIFO_RD_PTR;
     end
+
+    //Polling Logic
+    reg [7:0] wr_ptr_buff, rd_ptr_buff;
+
+    wire [4:0] avail_sample;
+    assign avail_sample = (wr_ptr_buff - rd_ptr_buff) & 5'b11111; //calculate available samples, pointers are MOD32
 
     // ROM Block
     reg [2:0] config_index; //index into ROM block
@@ -146,6 +151,9 @@ module i2c_controller #(
         config_register_addr[4] = FIFO_CFG_ROLLOVER;     config_register_data[4] = FIFO_CFG_ROLLOVER_NOINT;
     end
 
+    //RAM and data logic
+    reg RIR_toggle; //toggle for RED or IR sample being read; Red = 0
+
     
     always @(posedge clk or posedge rst) begin
         if (rst) begin //reset all i2c_master control lines on reset
@@ -163,7 +171,11 @@ module i2c_controller #(
             ctrl_data_tready       <= 0;
 
             config_index           <= 0;
-            fifo_ptr_index         <= 0;
+            fifo_ptr_stage         <= 0;  
+            wr_ptr_buff            <= 0;
+            rd_ptr_buff            <= 0;
+
+            RIR_toggle             <= 0;
 
             state                  <= IDLE;
         end 
@@ -179,13 +191,13 @@ module i2c_controller #(
 
             case (state)
                 IDLE: begin //set lines to zero in idle
-                    ctrl_cmd_start         <= 0;
-                    ctrl_cmd_write         <= 0;
+                    ctrl_cmd_start          <= 0;
+                    ctrl_cmd_write          <= 0;
                     ctrl_cmd_write_multiple <= 0;
-                    ctrl_cmd_read          <= 0;
-                    ctrl_cmd_stop          <= 0;
-                    ctrl_data_tvalid       <= 0;
-                    ctrl_data_tlast        <= 0;
+                    ctrl_cmd_read           <= 0;
+                    ctrl_cmd_stop           <= 0;
+                    ctrl_data_tvalid        <= 0;
+                    ctrl_data_tlast         <= 0;
                     
                     if (start) begin
                         state <= CFG_START_TRANSAC;
@@ -268,7 +280,7 @@ module i2c_controller #(
                 end
 
                 POLL_WRITE_ADDRESS: begin
-                    ctrl_data_tdata  <= fifo_ptr_add[fifo_ptr_index]; //start writing ptr addresses from mini-ROM
+                    ctrl_data_tdata  <= fifo_ptr_add[fifo_ptr_stage]; //start writing ptr addresses from mini-ROM
                     ctrl_data_tvalid <= 1; //set write data on line and present tvalid flag 
 
                     if (ctrl_data_tvalid && i2cm_data_tready) begin //handshake for master latching data
@@ -279,7 +291,7 @@ module i2c_controller #(
 
                 POLL_RESTART_TRANSAC: begin
                     ctrl_cmd_start   <= 1; //issuing a restart
-                    ctrl_cmd_stop    <= 0; //ensure stop off
+                    ctrl_cmd_stop    <= 1; //Start and stop BOTH on, indicates a 1 Byte read
                     ctrl_cmd_read   <= 1; //READING 1 byte
                     ctrl_cmd_address <= MAX30102_ADDR;
                     ctrl_cmd_valid   <= 1;
@@ -288,23 +300,35 @@ module i2c_controller #(
                     if (ctrl_cmd_valid && i2cm_cmd_ready) begin
                         ctrl_cmd_valid <= 0; //turn off valid and other signals NEXT clock cycle
                         ctrl_cmd_start <= 0; //no new starts
+                        ctrl_cmd_stop  <= 0; //disable stop flag
                         ctrl_cmd_read <= 0; //turned off for clarity if vald = 0, nothing else matters
-                        state <= POLL_READ_DATA;
+                        state <= POLL_WAIT_DATA;
                     end
                 end
 
-                POLL_READ_DATA begin
-                    ctrl_cmd_read   <= 1; //Re-assert read flag
-                    ctrl_cmd_address <= MAX30102_ADDR; //Re-assert slave address
-                    ctrl_cmd_valid   <= 1; //Re-assert valid
-                    
-                    if (ctrl_cmd_valid && i2cm_cmd_ready) begin
-                        ctrl_cmd_valid <= 0; //turn off valid and other signals NEXT clock cycle
-                        ctrl_cmd_start <= 0; //no new starts
-                        ctrl_cmd_read <= 0; //turned off for clarity if vald = 0, nothing else matters
-                        state <= POLL_READ_DATA;
+                POLL_WAIT_DATA: begin
+                    if (ctrl_data_tready && i2cm_data_tvalid) begin //Read handshake
+                        if(fifo_ptr_stage == POLL_STAGE_WR) begin
+                            wr_ptr_buff <= i2cm_data_tdata;
+                            fifo_ptr_stage <= POLL_STAGE_RD;
+                            
+                            state <= POLL_START_TRANSAC;
+                        end 
+                        else begin
+                            rd_ptr_buff <= i2cm_data_tdata;
+                            fifo_ptr_stage <= POLL_STAGE_WR; //reset the fifo_ptr counter
+                            
+                            state <= POLL_CALC_SAMPLE;
+                        end
                     end
+                end
 
+                POLL_CALC_SAMPLE: begin
+                    if (avail_sample != 0)
+                        state <= STALL;
+                    else
+                        state <= POLL_START_TRANSAC;
+                    
                 end
 
                 STALL: begin
@@ -316,7 +340,18 @@ module i2c_controller #(
         end
     end
 
+    //Debugging
+    reg read_occurred;
+    always @(posedge clk or posedge rst) begin
+        if (rst)
+            read_occurred <= 0;
+
+        else if ((rd_ptr_buff !=0) || (wr_ptr_buff != 0))
+            read_occurred <= 1;
+    end
+
     assign controller_LED[5:0] = state;
-    assign controller_LED[15:6] = 10'b0;
+    assign controller_LED[15] = read_occurred;
+    assign controller_LED[14:6] = 10'b0;
 
 endmodule
