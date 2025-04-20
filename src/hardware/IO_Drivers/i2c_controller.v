@@ -13,6 +13,8 @@ module i2c_controller #(
     output reg [11:0]       mmio_ram_ptr,
     output reg              sample_wr_flag,
 
+    output reg              mmio_rfe,
+
     output wire [15:0] controller_LED, //debug LEDs
 
     inout  wire        i2c_scl, //sda and scl lines
@@ -106,8 +108,6 @@ module i2c_controller #(
                  SAMP_PROCESS_DATA      = 5'd16,
 
                  SETUP_REG_IO           = 5'd17,
-                 
-                 STALL                  = 5'd18;
 
 
     reg [4:0] state;
@@ -177,15 +177,8 @@ module i2c_controller #(
     localparam RED_DONE_INDEX = 3'd2;
     localparam IR_DONE_INDEX  = 3'd5;
 
-    always @(posedge clk or posedge rst) begin
-        if (rst) begin
-            byte_counter   <= 0;
-            red_sample     <= 0;
-            ir_sample      <= 0;
-            red_ram_ptr    <= RED_RAM_BASE;
-            ir_ram_ptr     <= IR_RAM_BASE;
-        end 
-        else if (state == SAMP_WAIT_DATA && i2cm_data_tvalid && ctrl_data_tready) begin
+    always @(posedge clk) begin
+        if (state == SAMP_WAIT_DATA && i2cm_data_tvalid && ctrl_data_tready) begin
             case (byte_counter)
                 3'd0: red_sample[23:16] <= i2cm_data_tdata; // RED MSB
                 3'd1: red_sample[15:8]  <= i2cm_data_tdata;
@@ -242,7 +235,8 @@ module i2c_controller #(
             
             byte_counter           <= 0;
             sample_counter         <= 0;
-            
+            red_sample             <= 0;
+            ir_sample              <= 0;
             red_ram_ptr            <= RED_RAM_BASE;
             ir_ram_ptr             <= IR_RAM_BASE;
 
@@ -267,6 +261,14 @@ module i2c_controller #(
                     ctrl_cmd_stop           <= 0;
                     ctrl_data_tvalid        <= 0;
                     ctrl_data_tlast         <= 0;
+
+                    byte_counter           <= 0;
+                    sample_counter         <= 0;
+                    red_sample             <= 0;
+                    ir_sample              <= 0;
+                    red_ram_ptr            <= RED_RAM_BASE;
+                    ir_ram_ptr             <= IR_RAM_BASE;
+                    mmio_rfe                <= 0;
                     
                     if (start) begin
                         state <= CFG_START_TRANSAC;
@@ -520,11 +522,8 @@ module i2c_controller #(
                 // -- NEW SAMPLING STATE MACHINE ENDS HERE --
                 
                 SETUP_REG_IO: begin
-                    //stall for now
-                end
-
-                STALL: begin
-                    // Do nothing, prevent issues with button bouncing
+                    mmio_rfe <= 1;
+                    state    <= IDLE;
                 end
                 
                 default: state <= IDLE;
