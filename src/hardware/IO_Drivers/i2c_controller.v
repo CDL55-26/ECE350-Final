@@ -107,7 +107,7 @@ module i2c_controller #(
                  SAMP_READ_LAST_BYTE    = 5'd15,
                  SAMP_PROCESS_DATA      = 5'd16,
 
-                 SETUP_REG_IO           = 5'd17,
+                 SETUP_REG_IO           = 5'd17;
 
 
     reg [4:0] state;
@@ -542,7 +542,7 @@ module i2c_controller #(
             if ((red_sample != 0) || (ir_sample != 0))
                 read_occurred <= 1;
     
-            if (sample_counter > 0)
+            if (mmio_rfe > 0)
                 read_count <= 1;
         end
     end
