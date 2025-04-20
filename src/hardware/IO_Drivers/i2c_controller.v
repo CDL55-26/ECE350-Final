@@ -8,9 +8,10 @@ module i2c_controller #(
     input  wire        clk, //global clock 50 mHz rn
     input  wire        rst,
 
-    wire reg  [31:0] sample_output, //buffer to send Red and IR data
-    wire             mmio_ram_we,
-    wire      [11:0] mmio_ram_ptr,
+    output reg [31:0]       sample_output, //buffer to send Red and IR data
+    output reg              mmio_ram_we,
+    output reg [11:0]       mmio_ram_ptr,
+    output reg              sample_wr_flag,
 
     output wire [15:0] controller_LED, //debug LEDs
 
@@ -98,10 +99,15 @@ module i2c_controller #(
                  
                  SAMP_START_TRANSAC     = 5'd10,
                  SAMP_WRITE_ADDRESS     = 5'd11,
-                 SAMP_READ_START   = 5'd12,
+                 SAMP_RESTART_TRANSAC   = 5'd12,
                  SAMP_WAIT_DATA         = 5'd13,
+                 SAMP_READ_NEXT_BYTE    = 5'd14,
+                 SAMP_READ_LAST_BYTE    = 5'd15,
+                 SAMP_PROCESS_DATA      = 5'd16,
 
-                 SETUP_REG_IO           = 5'd14;
+                 SETUP_REG_IO           = 5'd17,
+                 
+                 STALL                  = 5'd18;
 
 
     reg [4:0] state;
@@ -155,7 +161,7 @@ module i2c_controller #(
     end
 
     //RAM and data logic
-    reg [2:0] byte_index;
+    reg [2:0] byte_counter; // Renamed from byte_index for clarity
     reg [23:0] red_sample; //buffer to collect red sample
     reg [23:0] ir_sample;   //ir sample
 
@@ -173,59 +179,45 @@ module i2c_controller #(
 
     always @(posedge clk or posedge rst) begin
         if (rst) begin
-            byte_index     <= 0;
-            sample_counter <= 0;
+            byte_counter   <= 0;
             red_sample     <= 0;
             ir_sample      <= 0;
             red_ram_ptr    <= RED_RAM_BASE;
             ir_ram_ptr     <= IR_RAM_BASE;
-
         end 
         else if (state == SAMP_WAIT_DATA && i2cm_data_tvalid && ctrl_data_tready) begin
-            case (byte_index)
-                3'd0: ir_sample[23:16] <= i2cm_data_tdata; // MSB
-                3'd1: ir_sample[15:8]  <= i2cm_data_tdata;
-                3'd2: ir_sample[7:0]   <= i2cm_data_tdata;
-                3'd3: red_sample[23:16] <= i2cm_data_tdata;
-                3'd4: red_sample[15:8]  <= i2cm_data_tdata;
-                3'd5: red_sample[7:0]   <= i2cm_data_tdata;
+            case (byte_counter)
+                3'd0: red_sample[23:16] <= i2cm_data_tdata; // RED MSB
+                3'd1: red_sample[15:8]  <= i2cm_data_tdata;
+                3'd2: red_sample[7:0]   <= i2cm_data_tdata;
+                3'd3: ir_sample[23:16]  <= i2cm_data_tdata; // IR MSB
+                3'd4: ir_sample[15:8]   <= i2cm_data_tdata;
+                3'd5: ir_sample[7:0]    <= i2cm_data_tdata;
             endcase
 
-            byte_index <= byte_index + 1;
-
-            if (byte_index == 5) begin
-                byte_index <= 0;
-                red_ram_ptr <= red_ram_ptr + 1;
-                ir_ram_ptr  <= ir_ram_ptr  + 1;
-
-                if (sample_counter == TOTAL_SAMPLES -1)
-                    state <= SETUP_REG_IO;
-
-                else begin
-                    sample_counter <= sample_counter + 1;
-                    state <= POLL_START_TRANSAC; //Go back and repoll the pointer buffers
-                end
-            end
+            // Don't increment byte_counter here - the main state machine will handle this
         end
     end
 
     always @(*) begin
-        sample_output = 32'd0;
+        sample_output = 0;
         mmio_ram_ptr  = 0;
         mmio_ram_we   = 0;
+        sample_wr_flag= 0;
 
-        if ((state == SAMP_WAIT_DATA) && (byte_index == RED_DONE_INDEX)) begin
+        if ((byte_counter == RED_DONE_INDEX)) begin
             sample_output = {8'b0, red_sample};
             mmio_ram_ptr  = red_ram_ptr;
+            sample_wr_flag = 1;
             mmio_ram_we   = 1;
         end 
-        else if ((state == SAMP_WAIT_DATA) && (byte_index == IR_DONE_INDEX)) begin
+        else if ((byte_counter == IR_DONE_INDEX)) begin
             sample_output = {8'b0, ir_sample};
             mmio_ram_ptr  = ir_ram_ptr;
+            sample_wr_flag = 1;
             mmio_ram_we   = 1;
         end
     end
-
 
     
     always @(posedge clk or posedge rst) begin
@@ -247,6 +239,12 @@ module i2c_controller #(
             fifo_ptr_stage         <= 0;  
             wr_ptr_buff            <= 0;
             rd_ptr_buff            <= 0;
+            
+            byte_counter           <= 0;
+            sample_counter         <= 0;
+            
+            red_ram_ptr            <= RED_RAM_BASE;
+            ir_ram_ptr             <= IR_RAM_BASE;
 
             state                  <= IDLE;
         end 
@@ -363,7 +361,7 @@ module i2c_controller #(
                 POLL_RESTART_TRANSAC: begin
                     ctrl_cmd_start   <= 1; //issuing a restart
                     ctrl_cmd_stop    <= 1; //Start and stop BOTH on, indicates a 1 Byte read
-                    ctrl_cmd_read   <= 1; //READING 1 byte
+                    ctrl_cmd_read    <= 1; //READING 1 byte
                     ctrl_cmd_address <= MAX30102_ADDR;
                     ctrl_cmd_valid   <= 1;
                     
@@ -372,7 +370,7 @@ module i2c_controller #(
                         ctrl_cmd_valid <= 0; //turn off valid and other signals NEXT clock cycle
                         ctrl_cmd_start <= 0; //no new starts
                         ctrl_cmd_stop  <= 0; //disable stop flag
-                        ctrl_cmd_read <= 0; //turned off for clarity if vald = 0, nothing else matters
+                        ctrl_cmd_read  <= 0; //turned off for clarity if vald = 0, nothing else matters
                         state <= POLL_WAIT_DATA;
                     end
                 end
@@ -401,56 +399,126 @@ module i2c_controller #(
                         state <= POLL_START_TRANSAC;
                 end
 
+                // -- NEW SAMPLING STATE MACHINE STARTS HERE --
+                
                 SAMP_START_TRANSAC: begin
+                    // Start transaction to write the register address
                     ctrl_cmd_start   <= 1;
                     ctrl_cmd_stop    <= 0;
-                    ctrl_cmd_write   <= 1; //writing 1 byte
+                    ctrl_cmd_write   <= 1; // Writing 1 byte (register address)
                     ctrl_cmd_address <= MAX30102_ADDR;
                     ctrl_cmd_valid   <= 1;
                     
-                    // *** KEY LOGIC, make sure valid and cmd_ready flag high -> START handshake
+                    // Reset byte counter for the upcoming multi-byte read
+                    byte_counter <= 0;
+                    
                     if (ctrl_cmd_valid && i2cm_cmd_ready) begin
-                        ctrl_cmd_valid <= 0; //turn off valid and other signals NEXT clock cycle
-                        ctrl_cmd_start <= 0; //no new starts
-                        ctrl_cmd_write <= 0; //turned off for clarity if vald = 0, nothing else matters
+                        ctrl_cmd_valid <= 0;
+                        ctrl_cmd_start <= 0;
+                        ctrl_cmd_write <= 0;
                         state <= SAMP_WRITE_ADDRESS;
                     end
                 end
 
                 SAMP_WRITE_ADDRESS: begin
-                    ctrl_data_tdata  <= FIFO_DATA_REG; //start writing ptr addresses from mini-ROM
-                    ctrl_data_tvalid <= 1; //set write data on line and present tvalid flag 
-
-                    if (ctrl_data_tvalid && i2cm_data_tready) begin //handshake for master latching data
-                        ctrl_data_tvalid <= 0; //reset valid NEXT cycle <- very important, i think
-                        state <= SAMP_READ_START;
+                    // Send the register address we want to read from
+                    ctrl_data_tdata  <= FIFO_DATA_REG;
+                    ctrl_data_tvalid <= 1;
+                    
+                    if (ctrl_data_tvalid && i2cm_data_tready) begin
+                        ctrl_data_tvalid <= 0;
+                        state <= SAMP_RESTART_TRANSAC;
                     end
                 end
 
-                SAMP_READ_START: begin
-                    ctrl_cmd_start   <= 1; //issuing a restart
-                    ctrl_cmd_stop    <= 1; //Stop transaction after done with reads -> dessert tready to stop reads
-                    ctrl_cmd_read   <= 1; //READING 1 byte
+                SAMP_RESTART_TRANSAC: begin
+                    // Issue a restart condition for reading
+                    ctrl_cmd_start   <= 1;
+                    ctrl_cmd_stop    <= 0; // Don't stop after read - we want multiple bytes
+                    ctrl_cmd_read    <= 1;
                     ctrl_cmd_address <= MAX30102_ADDR;
                     ctrl_cmd_valid   <= 1;
                     
-                    // *** KEY LOGIC, make sure valid and cmd_ready flag high -> START handshake
                     if (ctrl_cmd_valid && i2cm_cmd_ready) begin
-                        ctrl_cmd_valid <= 0; //turn off valid and other signals NEXT clock cycle
-                        ctrl_cmd_start <= 0; //no new starts
-                        ctrl_cmd_stop  <= 0; //disable stop flag
-                        ctrl_cmd_read <= 0; //turned off for clarity if vald = 0, nothing else matters
+                        ctrl_cmd_valid <= 0;
+                        ctrl_cmd_start <= 0;
+                        ctrl_cmd_read  <= 0;
                         state <= SAMP_WAIT_DATA;
                     end
                 end
 
                 SAMP_WAIT_DATA: begin
-                    if (ctrl_data_tready && i2cm_data_tvalid) begin //Read handshake
-                        if (byte_index == 5)
-                            ctrl_data_tready <= 0; //after readying 6th byte, immediately deassert tready <- overides 
+                    // Make sure we're ready to receive data
+                    ctrl_data_tready <= i2cm_data_tvalid;
+                    
+                    if (ctrl_data_tready && i2cm_data_tvalid) begin
+                        // Byte received, increment the counter
+                        byte_counter <= byte_counter + 1;
+                        
+                        // Check if we've read all bytes
+                        if (byte_counter == 5) begin
+                            // We've received all 6 bytes (0-5), proceed to process data
+                            state <= SAMP_PROCESS_DATA;
+                        end else if (byte_counter == 4) begin
+                            // If this is the 5th byte (index 4), next read will be the last
+                            state <= SAMP_READ_LAST_BYTE;
+                        end else begin
+                            // More bytes to read, request the next one
+                            state <= SAMP_READ_NEXT_BYTE;
+                        end
                     end
                 end
 
+                SAMP_READ_NEXT_BYTE: begin
+                    // For bytes 1-4, continue reading without stop
+                    ctrl_cmd_start   <= 0;
+                    ctrl_cmd_stop    <= 0; // Do NOT stop yet
+                    ctrl_cmd_read    <= 1;
+                    ctrl_cmd_address <= MAX30102_ADDR;
+                    ctrl_cmd_valid   <= 1;
+                    
+                    if (ctrl_cmd_valid && i2cm_cmd_ready) begin
+                        ctrl_cmd_valid <= 0;
+                        ctrl_cmd_read  <= 0;
+                        state <= SAMP_WAIT_DATA;
+                    end
+                end
+
+                SAMP_READ_LAST_BYTE: begin
+                    // For the 6th byte (index 5), set stop=1 to indicate last read + stop condition
+                    ctrl_cmd_start   <= 0;
+                    ctrl_cmd_stop    <= 1; // IMPORTANT: Set stop=1 for the last byte
+                    ctrl_cmd_read    <= 1;
+                    ctrl_cmd_address <= MAX30102_ADDR;
+                    ctrl_cmd_valid   <= 1;
+                    
+                    if (ctrl_cmd_valid && i2cm_cmd_ready) begin
+                        ctrl_cmd_valid <= 0;
+                        ctrl_cmd_stop  <= 0;
+                        ctrl_cmd_read  <= 0;
+                        state <= SAMP_WAIT_DATA;
+                    end
+                end
+
+                SAMP_PROCESS_DATA: begin
+                    // All 6 bytes received, update the RAM pointers for next sample
+                    red_ram_ptr <= red_ram_ptr + 1;
+                    ir_ram_ptr  <= ir_ram_ptr + 1;
+                    
+                    // Reset byte counter for next read
+                    byte_counter <= 0;
+                    
+                    // Check if we've read all samples
+                    if (sample_counter == TOTAL_SAMPLES - 1) begin
+                        state <= SETUP_REG_IO;
+                    end else begin
+                        sample_counter <= sample_counter + 1;
+                        state <= POLL_START_TRANSAC;
+                    end
+                end
+                
+                // -- NEW SAMPLING STATE MACHINE ENDS HERE --
+                
                 SETUP_REG_IO: begin
                     //stall for now
                 end
@@ -466,16 +534,22 @@ module i2c_controller #(
 
     //Debugging
     reg read_occurred;
+    reg read_count;
     always @(posedge clk or posedge rst) begin
-        if (rst)
+        if (rst) begin
             read_occurred <= 0;
-
-        else if ((rd_ptr_buff !=0) || (wr_ptr_buff != 0))
-            read_occurred <= 1;
+            read_count    <= 0;
+        end else begin
+            if ((red_sample != 0) || (ir_sample != 0))
+                read_occurred <= 1;
+    
+            if (sample_counter > 0)
+                read_count <= 1;
+        end
     end
 
-    assign controller_LED[5:0] = state;
-    assign controller_LED[15] = read_occurred;
-    assign controller_LED[14:6] = 10'b0;
+    wire [4:0] state_ptr;
+    assign state_ptr = state;
+    assign controller_LED = {read_occurred, read_count, byte_counter, 6'd0, state_ptr};
 
 endmodule
