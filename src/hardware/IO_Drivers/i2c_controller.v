@@ -1,4 +1,5 @@
-`timescale 1ns / 1ps
+You said:
+timescale 1ns / 1ps
 module i2c_controller #(
     parameter integer PRESCALE       = 16'd250, //scale factor for i2c clock 50mHz -> 100kHz 50e6 /(4 * 100e3) = 250
     parameter         STOP_ON_IDLE   = 1 //if nothing being activley transmitted, send stop condition
@@ -177,34 +178,19 @@ module i2c_controller #(
     localparam RED_DONE_INDEX = 3'd2;
     localparam IR_DONE_INDEX  = 3'd5;
 
-    always @(posedge clk) begin
-        if (state == SAMP_WAIT_DATA && i2cm_data_tvalid && ctrl_data_tready) begin
-            case (byte_counter)
-                3'd0: red_sample[23:16] <= i2cm_data_tdata; // RED MSB
-                3'd1: red_sample[15:8]  <= i2cm_data_tdata;
-                3'd2: red_sample[7:0]   <= i2cm_data_tdata;
-                3'd3: ir_sample[23:16]  <= i2cm_data_tdata; // IR MSB
-                3'd4: ir_sample[15:8]   <= i2cm_data_tdata;
-                3'd5: ir_sample[7:0]    <= i2cm_data_tdata;
-            endcase
-
-            // Don't increment byte_counter here - the main state machine will handle this
-        end
-    end
-
     always @(*) begin
         sample_output = 0;
         mmio_ram_ptr  = 0;
         mmio_ram_we   = 0;
         sample_wr_flag= 0;
 
-        if ((byte_counter == RED_DONE_INDEX)) begin
+        if ((state == SAMP_WAIT_DATA) &&(byte_counter == RED_DONE_INDEX)) begin
             sample_output = {8'b0, red_sample};
             mmio_ram_ptr  = red_ram_ptr;
             sample_wr_flag = 1;
             mmio_ram_we   = 1;
         end 
-        else if ((byte_counter == IR_DONE_INDEX)) begin
+        else if ((state == SAMP_WAIT_DATA) &&(byte_counter == IR_DONE_INDEX)) begin
             sample_output = {8'b0, ir_sample};
             mmio_ram_ptr  = ir_ram_ptr;
             sample_wr_flag = 1;
@@ -455,6 +441,15 @@ module i2c_controller #(
                     
                     if (ctrl_data_tready && i2cm_data_tvalid) begin
                         // Byte received, increment the counter
+                        case (byte_counter)
+                            3'd0: red_sample[23:16] <= i2cm_data_tdata; // RED MSB
+                            3'd1: red_sample[15:8]  <= i2cm_data_tdata;
+                            3'd2: red_sample[7:0]   <= i2cm_data_tdata;
+                            3'd3: ir_sample[23:16]  <= i2cm_data_tdata; // IR MSB
+                            3'd4: ir_sample[15:8]   <= i2cm_data_tdata;
+                            3'd5: ir_sample[7:0]    <= i2cm_data_tdata;
+                        endcase
+                        
                         byte_counter <= byte_counter + 1;
                         
                         // Check if we've read all bytes
@@ -534,21 +529,36 @@ module i2c_controller #(
     //Debugging
     reg read_occurred;
     reg read_count;
+    reg data_live;
+    reg missing_seg;
+    reg [15:0] sample_portion;
     always @(posedge clk or posedge rst) begin
         if (rst) begin
             read_occurred <= 0;
             read_count    <= 0;
+            sample_portion <= 0;
+            missing_seg    <= 0;
+            data_live      <=0;
         end else begin
-            if ((red_sample != 0) || (ir_sample != 0))
+            if (sample_wr_flag !=0 )
                 read_occurred <= 1;
     
-            if (mmio_rfe > 0)
-                read_count <= 1;
+//            if (red_ram_ptr == 278)
+//                sample_portion <= red_sample[13:0];
+                
+            if (sample_counter == 405) begin
+                //read_count <= 1;
+                sample_portion <= red_sample[17:2] & 16'hffff;
+            end
+            
+            if (state == SAMP_WAIT_DATA) begin
+                data_live <= 1;
+            end
         end
     end
 
     wire [4:0] state_ptr;
     assign state_ptr = state;
-    assign controller_LED = {read_occurred, read_count, byte_counter, 6'd0, state_ptr};
+    assign controller_LED = sample_portion;
 
 endmodule
